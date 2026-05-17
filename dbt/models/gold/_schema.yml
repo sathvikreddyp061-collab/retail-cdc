@@ -1,0 +1,36 @@
+version: 2
+
+models:
+  - name: customer_profile
+    description: "Per-customer 360 with LTV + lifetime orders + RFM segment. Reverse-ETL target."
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+      - name: rfm_segment
+        tests:
+          - accepted_values:
+              values: ['champion','loyal','at_risk','never_purchased','normal']
+
+  - name: revenue_daily
+    description: "Daily revenue + new-customer rollup."
+    columns:
+      - name: day
+        tests: [not_null, unique]
+      - name: orders
+        tests:
+          - dbt_utils.expression_is_true:
+              expression: ">= 0"
+      - name: revenue_cents
+        tests:
+          - dbt_utils.expression_is_true:
+              expression: ">= 0"
+
+  - name: top_skus_30d
+    description: "Top-200 SKUs by 30-day units sold."
+    columns:
+      - name: sku
+        tests: [not_null, unique]
+      - name: units_30d
+        tests:
+          - dbt_utils.expression_is_true:
+              expression: "> 0"

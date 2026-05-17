@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+
+scrape_configs:
+  - job_name: redpanda
+    static_configs:
+      - targets: ["redpanda:9644"]
+
+  - job_name: connect
+    metrics_path: /
+    static_configs:
+      - targets: ["connect:8083"]
+
+  - job_name: mutator
+    static_configs:
+      - targets: ["host.docker.internal:9302"]
+
+  - job_name: reverse-etl
+    static_configs:
+      - targets: ["host.docker.internal:9303"]

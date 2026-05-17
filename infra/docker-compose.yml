@@ -1,0 +1,231 @@
+name: retail-cdc
+
+services:
+  # ─── Source database — the system of record for the synthetic shop ────────
+  source-pg:
+    image: postgres:16-alpine
+    container_name: rc-source-pg
+    command:
+      - postgres
+      - -c
+      - wal_level=logical
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+    environment:
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: shop
+      POSTGRES_DB: shop
+    ports:
+      - "5432:5432"
+    volumes:
+      - source-pg-data:/var/lib/postgresql/data
+      - ./init/source-pg-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ─── Downstream database — reverse-ETL destination + Vercel mirror ────────
+  dest-pg:
+    image: postgres:16-alpine
+    container_name: rc-dest-pg
+    environment:
+      POSTGRES_USER: destinations
+      POSTGRES_PASSWORD: destinations
+      POSTGRES_DB: destinations
+    ports:
+      - "5433:5432"
+    volumes:
+      - dest-pg-data:/var/lib/postgresql/data
+      - ./init/dest-pg-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U destinations"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redpanda:
+    image: redpandadata/redpanda:v24.1.7
+    container_name: rc-redpanda
+    command:
+      - redpanda
+      - start
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --pandaproxy-addr=internal://0.0.0.0:8082,external://0.0.0.0:18082
+      - --advertise-pandaproxy-addr=internal://redpanda:8082,external://localhost:18082
+      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr=redpanda:33145
+      - --advertise-rpc-addr=redpanda:33145
+      - --smp=1
+      - --memory=1G
+      - --mode=dev-container
+      - --default-log-level=warn
+    ports:
+      - "19092:19092"
+      - "18081:18081"
+      - "18082:18082"
+      - "9644:9644"
+    healthcheck:
+      test: ["CMD", "rpk", "cluster", "health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redpanda-console:
+    image: redpandadata/console:v2.6.0
+    container_name: rc-redpanda-console
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
+      KAFKA_SCHEMAREGISTRY_URLS: http://redpanda:8081
+      CONNECT_ENABLED: "true"
+      CONNECT_CLUSTERS_NAME: cdc
+      CONNECT_CLUSTERS_URL: http://connect:8083
+    ports:
+      - "8088:8080"
+
+  # ─── Kafka Connect with Debezium Postgres connector preinstalled ──────────
+  connect:
+    image: debezium/connect:2.6.2.Final
+    container_name: rc-connect
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      source-pg:
+        condition: service_healthy
+    environment:
+      BOOTSTRAP_SERVERS: redpanda:9092
+      GROUP_ID: connect-cluster
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_LOG4J_ROOT_LOGLEVEL: WARN
+    ports:
+      - "8083:8083"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/ >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  minio:
+    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    container_name: rc-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "mc alias set hc http://localhost:9000 minioadmin minioadmin >/dev/null 2>&1 && mc ready hc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  minio-init:
+    image: minio/mc:RELEASE.2024-05-09T17-04-24Z
+    container_name: rc-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: /bin/sh -c
+    command:
+      - |
+        mc alias set local http://minio:9000 minioadmin minioadmin &&
+        mc mb -p local/lakehouse || true &&
+        mc mb -p local/checkpoints || true &&
+        echo "MinIO buckets ready"
+
+  spark:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    container_name: rc-spark-master
+    user: root
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    command:
+      - /bin/bash
+      - -c
+      - "/opt/spark/bin/spark-class org.apache.spark.deploy.master.Master --host spark --port 7077 --webui-port 8080"
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    volumes:
+      - ..:/workspace:ro
+      - spark-ivy:/home/spark/.ivy2
+
+  spark-worker:
+    image: apache/spark:3.5.8-scala2.12-java17-python3-ubuntu
+    container_name: rc-spark-worker
+    user: root
+    depends_on:
+      - spark
+    environment:
+      SPARK_NO_DAEMONIZE: "true"
+    command:
+      - /bin/bash
+      - -c
+      - "/opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark:7077 --cores 2 --memory 2G"
+    volumes:
+      - ..:/workspace:ro
+      - spark-ivy:/home/spark/.ivy2
+
+  # ─── Mock Segment-style webhook listener for reverse-ETL ──────────────────
+  mock-cdp:
+    image: python:3.12-slim
+    container_name: rc-mock-cdp
+    volumes:
+      - ../scripts:/scripts:ro
+    working_dir: /scripts
+    command:
+      - /bin/bash
+      - -c
+      - "pip install --quiet flask && python mock_segment.py"
+    ports:
+      - "5050:5050"
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: rc-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=6h"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  grafana:
+    image: grafana/grafana:11.0.0
+    container_name: rc-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  source-pg-data:
+  dest-pg-data:
+  minio-data:
+  spark-ivy:

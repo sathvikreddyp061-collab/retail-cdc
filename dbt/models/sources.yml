@@ -1,0 +1,21 @@
+version: 2
+
+sources:
+  - name: bronze
+    description: "CDC events streamed by Spark from Debezium-emitted Kafka topics."
+    schema: bronze
+    tables:
+      - name: cdc_events
+        description: "One row per Kafka message (incl. snapshot + tombstone deletes)."
+        columns:
+          - name: source_table
+            tests: [not_null]
+          - name: op
+            tests:
+              - not_null
+              - accepted_values:
+                  values: ['c', 'u', 'd', 'r']
+          - name: source_lsn
+            tests: [not_null]
+          - name: payload_json
+            tests: [not_null]

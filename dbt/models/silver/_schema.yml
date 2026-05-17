@@ -1,0 +1,48 @@
+version: 2
+
+models:
+  - name: customers_current
+    description: "Latest state per customer_id (deletes flagged via is_active=false)."
+    columns:
+      - name: customer_id
+        tests: [not_null, unique]
+      - name: email
+        tests: [not_null]
+      - name: country
+        tests: [not_null]
+
+  - name: orders_current
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+      - name: customer_id
+        tests: [not_null]
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['pending','paid','shipped','delivered','refunded','cancelled']
+
+  - name: order_items_current
+    columns:
+      - name: order_item_id
+        tests: [not_null, unique]
+      - name: order_id
+        tests: [not_null]
+      - name: quantity
+        tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              expression: "> 0"
+
+  - name: products_current
+    columns:
+      - name: product_id
+        tests: [not_null, unique]
+      - name: sku
+        tests: [not_null]
+      - name: price_cents
+        tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              expression: "> 0"
