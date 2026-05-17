@@ -118,7 +118,9 @@ def main() -> None:
         )
         .withColumn("payload", F.from_json(F.col("payload_json"),
             "MAP<STRING, STRING>"))  # loose typing — silver re-parses per table
-        .withColumn("source_table", F.element_at("payload", "__source_table"))
+        # Debezium's `unwrap` SMT adds the bare `table` field as `__table` (not
+        # `__source_table` like the dotted source.X fields). Easy to miss.
+        .withColumn("source_table", F.element_at("payload", "__table"))
         .withColumn("op", F.element_at("payload", "__op"))
         .withColumn("source_lsn", F.element_at("payload", "__source_lsn").cast("long"))
         .withColumn("source_ts",
@@ -127,7 +129,12 @@ def main() -> None:
             F.element_at("payload", "__source_snapshot") == F.lit("true"))
         .withColumn("ingest_ts", F.current_timestamp())
         .withColumn("ingest_date", F.current_date())
-        .drop("payload")
+        # Final projection matches the Iceberg table column order exactly.
+        .select(
+            "kafka_topic", "kafka_partition", "kafka_offset", "kafka_ts",
+            "source_table", "op", "source_lsn", "source_ts", "is_snapshot",
+            "payload_json", "ingest_ts", "ingest_date",
+        )
     )
 
     q = (

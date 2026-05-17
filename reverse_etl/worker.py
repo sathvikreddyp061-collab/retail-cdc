@@ -71,11 +71,13 @@ def sync_customer_profile(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connection
             CREATE TEMP TABLE _retl_cp (LIKE destinations.customer_profile INCLUDING ALL)
             ON COMMIT DROP
         """)
-        # COPY FROM stdin for the bulk push
+        # COPY FROM stdin for the bulk push. Postgres distinguishes NULL via
+        # the literal `\N` in text-format COPY; an empty string is a typed-zero
+        # value (and fails for timestamptz / numeric columns).
         copy_cols = ",".join(cols)
         buf = io.StringIO()
         for r in rows:
-            buf.write("\t".join("" if v is None else str(v) for v in r))
+            buf.write("\t".join("\\N" if v is None else str(v) for v in r))
             buf.write("\n")
         buf.seek(0)
         with cur.copy(f"COPY _retl_cp ({copy_cols}) FROM STDIN") as cp:
@@ -128,10 +130,14 @@ def sync_customer_profile(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connection
                 "properties": payload,
             }
 
+            # Manual json.dumps so we can pass default=str for datetimes
+            body_str = json.dumps(event_body, default=str)
+            headers = {"Content-Type": "application/json"}
+
             ok = False
             for attempt in range(3):
                 try:
-                    resp = requests.post(MOCK_CDP_URL, json=event_body, timeout=HTTP_TIMEOUT)
+                    resp = requests.post(MOCK_CDP_URL, data=body_str, headers=headers, timeout=HTTP_TIMEOUT)
                     if 200 <= resp.status_code < 300:
                         ok = True
                         break
@@ -150,7 +156,8 @@ def sync_customer_profile(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connection
                     """INSERT INTO destinations.segment_audit
                        (customer_id, event, payload, delivery_attempt)
                        VALUES (%s, 'identify', %s::jsonb, %s)""",
-                    (payload["customer_id"], json.dumps(payload), 1 if not retried else retried),
+                    (payload["customer_id"], json.dumps(payload, default=str),
+                     1 if not retried else retried),
                 )
             else:
                 posts_sent.labels(status="error").inc()
@@ -160,7 +167,16 @@ def sync_customer_profile(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connection
 
 
 def sync_dashboard_mirrors(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connection) -> None:
-    """Refresh the Vercel-facing gold_mirror tables via TRUNCATE+COPY."""
+    """Refresh the Vercel-facing gold_mirror tables via TRUNCATE+COPY.
+
+    pandas widens int → float when a column has NULL, so we cast back to the
+    pg-expected type before serializing — INVALID_TEXT_REPRESENTATION on
+    `21.0` vs INTEGER is a typical pandas-to-Postgres gotcha.
+    """
+    int_cols = {
+        "units_30d", "revenue_cents_30d",
+        "orders", "revenue_cents", "new_customers", "refunds_cents",
+    }
     for src, dst, cols in [
         ("main_gold.top_skus_30d", "gold_mirror.top_skus_30d",
          ["sku","name","category","units_30d","revenue_cents_30d"]),
@@ -168,6 +184,9 @@ def sync_dashboard_mirrors(ddb: duckdb.DuckDBPyConnection, pg: psycopg.Connectio
          ["day","orders","revenue_cents","new_customers","refunds_cents"]),
     ]:
         df = ddb.execute(f"SELECT {', '.join(cols)} FROM {src}").df()
+        for c in cols:
+            if c in int_cols and c in df.columns:
+                df[c] = df[c].fillna(0).astype("int64")
         with pg.cursor() as cur:
             cur.execute(f"TRUNCATE TABLE {dst}")
             if not df.empty:

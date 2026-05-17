@@ -41,8 +41,8 @@ env:
 up: env
 	$(COMPOSE) up -d
 	@echo
-	@echo "  Source Postgres : localhost:5432  (shop / shop)"
-	@echo "  Dest Postgres   : localhost:5433  (destinations / destinations)"
+	@echo "  Source Postgres : localhost:5435  (shop / shop)"
+	@echo "  Dest Postgres   : localhost:5434  (destinations / destinations)"
 	@echo "  Kafka Connect   : http://localhost:8083"
 	@echo "  Redpanda Console: http://localhost:8088"
 	@echo "  MinIO Console   : http://localhost:9001  (minioadmin / minioadmin)"

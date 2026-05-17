@@ -18,7 +18,7 @@ services:
       POSTGRES_PASSWORD: shop
       POSTGRES_DB: shop
     ports:
-      - "5432:5432"
+      - "5435:5432"
     volumes:
       - source-pg-data:/var/lib/postgresql/data
       - ./init/source-pg-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
@@ -37,7 +37,7 @@ services:
       POSTGRES_PASSWORD: destinations
       POSTGRES_DB: destinations
     ports:
-      - "5433:5432"
+      - "5434:5432"
     volumes:
       - dest-pg-data:/var/lib/postgresql/data
       - ./init/dest-pg-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro

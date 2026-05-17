@@ -74,8 +74,8 @@ Service URLs after `make up`:
 | http://localhost:9001 | MinIO Console (`minioadmin` / `minioadmin`) |
 | http://localhost:8080 | Spark Master UI |
 | http://localhost:5050 | Mock Segment webhook listener (echoes received events) |
-| http://localhost:5432 | Source Postgres (`shop`/`shop`) |
-| http://localhost:5433 | Downstream Postgres (`destinations`/`destinations`) |
+| http://localhost:5435 | Source Postgres (`shop`/`shop`) |
+| http://localhost:5434 | Downstream Postgres (`destinations`/`destinations`) |
 | http://localhost:9090 | Prometheus |
 | http://localhost:3001 | Grafana |
 

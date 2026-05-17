@@ -54,7 +54,12 @@ def main() -> None:
 
     with psycopg.connect(SOURCE_URL, autocommit=False) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT MAX(customer_id), MAX(product_id), MAX(order_id) FROM customers, products, orders")
+            cur.execute("""
+                SELECT
+                    (SELECT MAX(customer_id) FROM customers) AS max_cid,
+                    (SELECT MAX(product_id)  FROM products)  AS max_pid,
+                    (SELECT MAX(order_id)    FROM orders)    AS max_oid
+            """)
             max_cid, max_pid, max_oid = cur.fetchone()
             print(f"[mutator] universe: customers≤{max_cid:,} products≤{max_pid:,} orders≤{max_oid:,}")
 
